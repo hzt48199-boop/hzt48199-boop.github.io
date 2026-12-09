@@ -8,6 +8,12 @@
   // 开发/演示用沙盒（Test-Pi，不花真 Pi）。应用在开发者控制台注册、拿到
   // Server API Key 并完成生产验证后，把这里改成 false 再做一次真实小额支付实测。
   var PI_SANDBOX = true;
+
+  // 支付后端（Modal 部署；GitHub Pages 本身没有后端，相对路径会 404）。
+  // 本地开发（tools/test-server.mjs）时保持空字符串，走本地 mock。
+  var API_BASE = window.location.hostname.indexOf('github.io') !== -1
+    ? 'https://charityboxcbox--wordquest-pi-payments-serve.us-east.modal.run'
+    : '';
   var STORE_KEY = 'ajdc_progress_v2';
 
   var PACKS = [
@@ -22,6 +28,7 @@
   var piReady = false;
   var piUser = null;
   var accessToken = null;
+  var paymentsScope = false;
 
   var $ = function (id) { return document.getElementById(id); };
   var loginBtn = $('loginBtn'), shopBtn = $('shopBtn'), userLabel = $('userLabel');
@@ -79,8 +86,20 @@
       return;
     }
     loginBtn.disabled = true;
+    toast('已点登录，正在唤起 Pi 授权…');
+    var settled = false;
+    var timer = setTimeout(function () {
+      if (!settled) {
+        loginBtn.disabled = false;
+        toast('Pi 15 秒没回应：授权窗口没弹出来。沙盒模式下常见，刷新页面再点一次，或稍后主网再验证。', 6000);
+      }
+    }, 15000);
     try {
-      var auth = await window.Pi.authenticate(['username', 'payments'], onIncompletePaymentFound);
+      // 先只请求 username：沙盒下 payments 作用域可能卡住授权；
+      // 买东西时再升级要 payments 作用域。
+      var auth = await window.Pi.authenticate(['username'], onIncompletePaymentFound);
+      settled = true;
+      clearTimeout(timer);
       piUser = auth.user;
       accessToken = auth.accessToken;
       // 进度按 uid 分键：首次登录把游客进度拷过去，之后直接读写该 uid 的存档
@@ -107,6 +126,8 @@
       loginBtn.disabled = false;
       toast('登录成功：@' + piUser.username + '。进度已切换到你的 Pi 账号存档。');
     } catch (e) {
+      settled = true;
+      clearTimeout(timer);
       loginBtn.disabled = false;
       toast('登录失败：' + (e && e.message ? e.message : '用户取消或网络异常') + '。可继续游客试玩。');
     }
@@ -119,6 +140,7 @@
     } catch (e) {}
     piUser = null;
     accessToken = null;
+    paymentsScope = false;
     window.__storeKey = STORE_KEY;
     var g = game();
     if (g) {
@@ -148,7 +170,7 @@
   // ---------- 后端调用 ----------
   async function api(path, body) {
     try {
-      var r = await fetch(path, {
+      var r = await fetch(API_BASE + path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body || {})
@@ -189,6 +211,18 @@
     if (!piUser) {
       shopMsg('请先点“用 Pi 登录”，登录成功后再购买。');
       return;
+    }
+    if (!paymentsScope) {
+      shopMsg('正在向 Pi 要支付授权…');
+      try {
+        var auth2 = await window.Pi.authenticate(['username', 'payments'], onIncompletePaymentFound);
+        piUser = auth2.user;
+        accessToken = auth2.accessToken;
+        paymentsScope = true;
+      } catch (e) {
+        shopMsg('支付授权失败：' + (e && e.message ? e.message : '用户取消或网络异常'));
+        return;
+      }
     }
     shopMsg('正在发起支付（' + pack.amount + ' Pi，沙盒 Test-Pi）…');
     try {
